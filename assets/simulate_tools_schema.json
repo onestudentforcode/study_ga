@@ -1,0 +1,38 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "desktop_screenshot",
+      "description": "截取屏幕指定区域并保存到路径。未指定区域则截取前台窗口。支持滚动截屏模式（自动向下滚动并拼接多张截图）。遵循vision_sop.md：先枚举窗口确认存在，禁止全屏截图",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "description": "保存路径（相对或绝对）"},
+          "window_title": {"type": "string", "description": "窗口标题子串（可选，优先枚举确认存在）"},
+          "region": {"type": "array", "items": {"type": "integer"}, "description": "[x1,y1,x2,y2] 截取区域的物理坐标（可选）"},
+          "background": {"type": "boolean", "default": false, "description": "是否后台截图（Win10+ WGC）"},
+          "scroll_capture": {"type": "boolean", "default": false, "description": "是否启用滚动截屏模式"},
+          "scroll_times": {"type": "integer", "default": 3, "description": "滚动截屏次数（每次向下滚动一屏）"},
+          "scroll_method": {"type": "string", "enum": ["auto", "manual"], "default": "auto", "description": "auto=自动滚动（模拟PageDown），manual=手动滚动后Agent截屏"}
+        },
+        "required": ["path"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "keyboard_type",
+      "description": "模拟键盘输入文本或执行快捷键。中文输入默认使用剪贴板粘贴（稳定可靠），遵循ljqCtrl_sop.md使用物理坐标",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {"type": "string", "description": "要输入的文本内容（支持中英文和符号）"},
+          "mode": {"type": "string", "enum": ["text", "hotkey"], "default": "text", "description": "text=输入文本，hotkey=执行快捷键组合"},
+          "paste": {"type": "boolean", "default": true, "description": "是否用剪贴板粘贴（中文必须true，ASCII可选）"}
+        },
+        "required": ["text"]
+      }
+    }
+  }
+]

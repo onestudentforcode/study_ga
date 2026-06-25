@@ -14,10 +14,47 @@ except Exception: pass
 from ga import GenericAgentHandler, smart_format, get_global_memory, format_error, consume_file
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
-def load_tool_schema(suffix=''):
+
+def cleanup_old_screenshots(days=3):
+    """清理超过指定天数的截屏文件"""
+    import glob
+    from datetime import datetime, timedelta
+    
+    temp_dir = os.path.join(script_dir, 'temp')
+    cutoff = datetime.now() - timedelta(days=days)
+    
+    # 匹配常见的截屏文件命名模式
+    patterns = ['screenshot*.png', 'screenshot*.jpg', 'scroll*.png', 'desktop*.png']
+    deleted_count = 0
+    
+    for pattern in patterns:
+        for file_path in glob.glob(os.path.join(temp_dir, pattern)):
+            try:
+                mtime = datetime.fromtimestamp(os.path.getmtime(file_path))
+                if mtime < cutoff:
+                    os.remove(file_path)
+                    deleted_count += 1
+            except Exception as e:
+                print(f'[Warn] 清理截屏文件失败 {file_path}: {e}')
+    
+    if deleted_count > 0:
+        print(f'[Info] 已清理 {deleted_count} 个超过 {days} 天的截屏文件')
+
+def load_tool_schema(suffix='', include_simulate=False):
     global TOOLS_SCHEMA
-    TS = open(os.path.join(script_dir, f'assets/tools_schema{suffix}.json'), 'r', encoding='utf-8').read()
-    TOOLS_SCHEMA = json.loads(TS if os.name == 'nt' else TS.replace('powershell', 'bash'))
+    base_path = os.path.join(script_dir, f'assets/tools_schema{suffix}.json')
+    TS = open(base_path, 'r', encoding='utf-8').read()
+    tools = json.loads(TS if os.name == 'nt' else TS.replace('powershell', 'bash'))
+    
+    # 动态加载仿真工具schema（仅在用户输入/simulate指令时）
+    if include_simulate:
+        sim_path = os.path.join(script_dir, 'assets/simulate_tools_schema.json')
+        if os.path.exists(sim_path):
+            sim_tools = json.load(open(sim_path, 'r', encoding='utf-8'))
+            tools.extend(sim_tools)
+            print(f'[Info] 已加载仿真工具schema（{len(sim_tools)}个工具）')
+    
+    TOOLS_SCHEMA = tools
 load_tool_schema()
 
 lang_suffix = '_en' if os.environ.get('GA_LANG', '') == 'en' else ''
@@ -45,6 +82,7 @@ def get_system_prompt():
 class GenericAgent:
     def __init__(self):
         os.makedirs(os.path.join(script_dir, 'temp'), exist_ok=True)
+        cleanup_old_screenshots(days=3)  # 启动时自动清理超过3天的截屏
         self.lock = threading.Lock()
         self.task_dir = None
         self.history = []; self.handler = None; 
@@ -154,6 +192,14 @@ class GenericAgent:
                 if ps > 0: handler.working['key_info'] += f'\n[SYSTEM] 此为 {ps} 个对话前设置的key_info，若已在新任务，先更新或清除工作记忆。\n'
             self.handler = handler  # although new handler, the **full** history is in llmclient, so it is full history!
             self.llmclient.log_path = self.log_path
+            
+            # 检测/simulate指令，动态加载仿真工具schema
+            include_simulate = '/simulate' in raw_query.lower()
+            if include_simulate:
+                name = self.get_llm_name(model=True)
+                suffix = '_cn' if any(m in name for m in ['glm', 'minimax', 'kimi']) else ''
+                load_tool_schema(suffix, include_simulate=True)
+            
             if self.force_non_stream:
                 self.llmclient.backend.stream = False
                 self.llmclient.backend.read_timeout = max(self.llmclient.backend.read_timeout, 1200)

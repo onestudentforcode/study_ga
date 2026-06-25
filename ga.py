@@ -580,6 +580,154 @@ class GenericAgentHandler(BaseHandler):
         if injprompt: next_prompt += f"\n\n[MASTER] {injprompt}\n"
         for hook in list(getattr(self.parent, '_turn_end_hooks', {}).values()): hook(locals())  # current readonly
         return next_prompt
+    
+    def do_desktop_screenshot(self, args, response):
+        """截屏工具实现。支持滚动截屏模式。遵循vision_sop.md规则。"""
+        path = self._get_abs_path(args.get("path", ""))
+        window_title = args.get("window_title")
+        region = args.get("region")
+        background = args.get("background", False)
+        scroll_capture = args.get("scroll_capture", False)
+        scroll_times = args.get("scroll_times", 3)
+        scroll_method = args.get("scroll_method", "auto")
+        
+        yield f"[Action] 截屏保存到: {path}\n"
+        
+        try:
+            import pygetwindow as gw
+            import win32gui
+            from memory import ljqCtrl
+            
+            hwnd = None
+            
+            # 枚举窗口验证（遵循vision_sop.md）
+            if window_title:
+                wins = gw.getWindowsWithTitle(window_title)
+                if not wins:
+                    yield f"[Status] ❌ 窗口 '{window_title}' 不存在\n"
+                    return StepOutcome({"status": "error", "msg": f"窗口 '{window_title}' 不存在"}, next_prompt="\n")
+                hwnd = wins[0]._hWnd
+                
+                # 使用ljqCtrl.Activate（稳定的前台切换）
+                ljqCtrl.Activate(hwnd)
+                time.sleep(0.5)
+            else:
+                # 无指定窗口时截取前台窗口
+                hwnd = win32gui.GetForegroundWindow()
+                window_title = win32gui.GetWindowText(hwnd)
+                yield f"[Info] 前台窗口: {window_title} (hwnd={hwnd})\n"
+            
+            # 滚动截屏模式
+            if scroll_capture:
+                result = yield from self._scroll_screenshot(path, hwnd, region, scroll_times, scroll_method)
+            else:
+                # 单次截屏
+                if background:
+                    img = ljqCtrl.GrabWindowBg(hwnd)
+                else:
+                    img = ljqCtrl.GrabWindow(hwnd)
+                
+                # 区域裁剪
+                if region:
+                    img = img.crop(region)
+                
+                img.save(path)
+                result = {"status": "success", "path": path, "size": img.size, "mode": "single", "window": window_title}
+            
+            yield f"[Result] 截屏成功: {path} ({result['size']})\n"
+            return StepOutcome(result, next_prompt="\n")
+            
+        except Exception as e:
+            yield f"[Status] ❌ 截屏失败: {format_error(e)}\n"
+            return StepOutcome({"status": "error", "msg": format_error(e)}, next_prompt="\n")
+    
+    def _scroll_screenshot(self, path, hwnd, region, scroll_times, scroll_method):
+        """滚动截屏内部实现（多次截屏拼接）"""
+        from memory import ljqCtrl
+        from PIL import Image
+        
+        imgs = []
+        for i in range(scroll_times):
+            img = ljqCtrl.GrabWindow(hwnd)
+            if region: img = img.crop(region)
+            imgs.append(img)
+            
+            if scroll_method == "auto":
+                # 自动滚动（模拟PageDown）
+                ljqCtrl.Press('page_down')
+                time.sleep(1.5)
+            else:
+                # 手动滚动模式：让Agent在后续调用中截屏
+                yield f"[Hint] 手动滚动后请再次调用截屏\n"
+                break
+        
+        # 拼接多张截图
+        if len(imgs) > 1:
+            heights = [img.height for img in imgs]
+            total_height = sum(heights)
+            max_width = max(img.width for img in imgs)
+            
+            stitched = Image.new('RGB', (max_width, total_height))
+            y_offset = 0
+            for img in imgs:
+                stitched.paste(img, (0, y_offset))
+                y_offset += img.height
+            
+            stitched.save(path)
+            return {"status": "success", "path": path, "size": stitched.size, "mode": "scroll", "parts": len(imgs)}
+        elif len(imgs) == 1:
+            imgs[0].save(path)
+            return {"status": "success", "path": path, "size": imgs[0].size, "mode": "single"}
+        else:
+            return {"status": "error", "msg": "未截取到任何内容"}
+    
+    def do_keyboard_type(self, args, response):
+        """键盘输入工具实现。支持中英文和快捷键。遵循ljqCtrl_sop.md规则。"""
+        text = args.get("text")
+        mode = args.get("mode", "text")
+        paste = args.get("paste", True)
+        
+        if not text:
+            yield f"[Status] ❌ 输入内容为空\n"
+            return StepOutcome({"status": "error", "msg": "输入内容为空"}, next_prompt="\n")
+        
+        try:
+            from memory import ljqCtrl
+            import pyperclip
+            
+            preview = text[:30] + "..." if len(text) > 30 else text
+            yield f"[Action] 键盘输入: {preview}\n"
+            
+            if mode == "hotkey":
+                # 快捷键模式
+                ljqCtrl.Press(text)
+                result = {"status": "success", "action": "hotkey", "keys": text}
+            else:
+                # 文本输入模式
+                contains_chinese = bool(re.search(r'[\u4e00-\u9fff]', text))
+                
+                if paste or contains_chinese:
+                    # 剪贴板粘贴（解决Windows中文输入问题）
+                    pyperclip.copy(text)
+                    ljqCtrl.Press('ctrl+v')
+                    result = {"status": "success", "action": "type_paste", "text_preview": preview}
+                else:
+                    # ASCII字符逐个输入（仅适用于简单英文）
+                    for char in text:
+                        if char.isalnum():
+                            ljqCtrl.Press(char)
+                        else:
+                            # 符号通过剪贴板
+                            pyperclip.copy(char)
+                            ljqCtrl.Press('ctrl+v')
+                    result = {"status": "success", "action": "type_direct", "text_preview": preview}
+            
+            yield f"[Result] 输入成功\n"
+            return StepOutcome(result, next_prompt="\n")
+            
+        except Exception as e:
+            yield f"[Status] ❌ 输入失败: {format_error(e)}\n"
+            return StepOutcome({"status": "error", "msg": format_error(e)}, next_prompt="\n")
 
 def get_global_memory():
     prompt = "\n"
